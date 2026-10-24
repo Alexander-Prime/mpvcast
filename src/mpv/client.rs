@@ -125,6 +125,17 @@ impl MpvClient {
         Ok(())
     }
 
+    pub async fn insert(&self, url: &str, index: usize) -> Result<()> {
+        self.send(vec![
+            json!("loadfile"),
+            json!(url),
+            json!("insert-at"),
+            json!(index),
+        ])
+        .await?;
+        Ok(())
+    }
+
     pub async fn playlist_next(&self) -> Result<()> {
         self.send(vec![json!("playlist-next")]).await?;
         Ok(())
@@ -406,6 +417,22 @@ mod tests {
         );
         client.loadfile("https://example.com/video").await.unwrap();
         mpv_task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn insert_loads_the_url_at_the_given_index() {
+        let (client_side, mpv_side) = tokio::io::duplex(1024);
+        let client = MpvClient::new(client_side);
+        let mpv_task = scripted_mpv(
+            mpv_side,
+            json!(["loadfile", "https://example.com/video", "insert-at", 2]),
+            json!(null),
+        );
+        client.insert("https://example.com/video", 2).await.unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(1), mpv_task)
+            .await
+            .expect("mpv never saw the command")
+            .unwrap();
     }
 
     #[tokio::test]

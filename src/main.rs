@@ -76,7 +76,7 @@ fn router(state: AppState) -> Router {
         .route("/status", get(get_status).patch(patch_status))
         .route(
             "/queue",
-            get(get_queue).post(append_to_queue).delete(clear_queue),
+            get(get_queue).post(add_to_queue).delete(clear_queue),
         )
         .route("/playback/play", post(play))
         .route("/playback/pause", post(pause))
@@ -183,15 +183,32 @@ async fn patch_status(
 #[derive(Deserialize)]
 struct QueueItem {
     url: String,
+    #[serde(default)]
+    play_now: bool,
 }
 
 /// Adds the URL to the end of the queue. An idle player starts playing it,
 /// and an item already playing carries on undisturbed.
-async fn append_to_queue(
+///
+/// With `play_now`, the URL goes in after the current item instead, or at the
+/// end of the queue when nothing is loaded, and plays straight away.
+async fn add_to_queue(
     State(client): State<AppState>,
     Json(item): Json<QueueItem>,
 ) -> Result<StatusCode, ApiError> {
-    client.loadfile(&item.url).await?;
+    if !item.play_now {
+        client.loadfile(&item.url).await?;
+        return Ok(StatusCode::NO_CONTENT);
+    }
+    let snapshot = client.status_snapshot();
+    let index = api::Status::from(&snapshot)
+        .playback
+        .map_or(snapshot.playlist.len(), |playback| {
+            playback.current_index + 1
+        });
+    client.insert(&item.url, index).await?;
+    client.set_property("playlist-pos", index).await?;
+    client.set_property("pause", false).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -583,6 +600,75 @@ mod tests {
         assert_eq!(
             mpv.await.unwrap(),
             vec![json!(["loadfile", "https://example.com/a", "append-play"])]
+        );
+    }
+
+    #[tokio::test]
+    async fn playing_a_url_now_inserts_it_after_the_current_item() {
+        let (client, mpv) = loaded_with_mpv(3).await;
+
+        let response = send_json(
+            client,
+            "POST",
+            "/queue",
+            json!({"url": "https://example.com/new", "play_now": true}),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(1), mpv)
+                .await
+                .expect("mpv never saw all three commands")
+                .unwrap(),
+            vec![
+                json!(["loadfile", "https://example.com/new", "insert-at", 1]),
+                json!(["set_property", "playlist-pos", 1]),
+                json!(["set_property", "pause", false]),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn playing_a_url_now_at_an_idle_player_plays_it_after_the_queue() {
+        let (client_socket, mpv_socket) = tokio::io::duplex(4096);
+        let client = Arc::new(MpvClient::new(client_socket));
+        let mut status = client.subscribe();
+        let mpv = scripted_mpv(
+            mpv_socket,
+            vec![
+                json!({"event": "property-change", "id": 6, "name": "playlist", "data": [
+                    {"filename": "https://example.com/a"},
+                ]}),
+            ],
+            3,
+        );
+
+        tokio::time::timeout(
+            Duration::from_secs(1),
+            status.wait_for(|snapshot| !snapshot.playlist.is_empty()),
+        )
+        .await
+        .expect("timed out waiting for the playlist")
+        .unwrap();
+
+        let response = send_json(
+            client,
+            "POST",
+            "/queue",
+            json!({"url": "https://example.com/new", "play_now": true}),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(1), mpv)
+                .await
+                .expect("mpv never saw all three commands")
+                .unwrap(),
+            vec![
+                json!(["loadfile", "https://example.com/new", "insert-at", 1]),
+                json!(["set_property", "playlist-pos", 1]),
+                json!(["set_property", "pause", false]),
+            ]
         );
     }
 

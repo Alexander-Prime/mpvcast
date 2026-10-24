@@ -25,7 +25,10 @@ $("add-dialog").addEventListener("close", () => $("add").reset());
 
 $("add").addEventListener("submit", async (event) => {
   event.preventDefault();
-  await send("POST", "/queue", { url: event.target.url.value });
+  await send("POST", "/queue", {
+    url: event.target.url.value,
+    play_now: event.submitter === $("play-now"),
+  });
   $("add-dialog").close();
 });
 
