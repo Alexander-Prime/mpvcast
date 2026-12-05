@@ -1,6 +1,8 @@
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
+use std::process::ExitStatus;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use tokio::net::UnixStream;
@@ -49,7 +51,7 @@ fn bind_lifetime_to_parent(command: &mut Command) {
 }
 
 pub struct MpvProcess {
-    _child: Child,
+    child: Child,
     socket_path: PathBuf,
     client: Arc<MpvClient>,
 }
@@ -70,7 +72,12 @@ impl MpvProcess {
     }
 
     async fn spawn_inner(extra_args: &[&str]) -> Result<Self, MpvProcessError> {
-        let socket_path = PathBuf::from(format!("/tmp/mpvcast-{}.sock", std::process::id()));
+        static SPAWNS: AtomicU32 = AtomicU32::new(0);
+        let socket_path = PathBuf::from(format!(
+            "/tmp/mpvcast-{}-{}.sock",
+            std::process::id(),
+            SPAWNS.fetch_add(1, Ordering::Relaxed)
+        ));
         let _ = std::fs::remove_file(&socket_path);
 
         let mut command = Command::new("mpv");
@@ -88,7 +95,7 @@ impl MpvProcess {
         client.observe_status_properties().await?;
 
         Ok(Self {
-            _child: child,
+            child,
             socket_path,
             client,
         })
@@ -96,6 +103,11 @@ impl MpvProcess {
 
     pub fn client(&self) -> Arc<MpvClient> {
         Arc::clone(&self.client)
+    }
+
+    /// Resolves once mpv has exited, however it came to.
+    pub async fn exited(&mut self) -> std::io::Result<ExitStatus> {
+        self.child.wait().await
     }
 
     async fn connect_with_retry(
@@ -162,5 +174,22 @@ mod tests {
             "expected string version, got {:?}",
             version
         );
+    }
+
+    #[tokio::test]
+    async fn exited_resolves_when_mpv_dies() {
+        if !mpv_available() {
+            eprintln!("skipping: mpv not on PATH");
+            return;
+        }
+        let mut mpv = spawn_headless_for_test().await.unwrap();
+        let pid = mpv.child.id().expect("mpv is running") as libc::pid_t;
+        // SAFETY: kill only sends a signal to the mpv this test spawned.
+        assert_eq!(unsafe { libc::kill(pid, libc::SIGTERM) }, 0);
+
+        tokio::time::timeout(Duration::from_secs(1), mpv.exited())
+            .await
+            .expect("mpvcast never noticed mpv exit")
+            .unwrap();
     }
 }

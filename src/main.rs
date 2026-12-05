@@ -57,13 +57,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let port = parse_port(std::env::args().skip(1))?;
 
-    let mpv = MpvProcess::spawn().await?;
+    let mut mpv = MpvProcess::spawn().await?;
     let state = mpv.client();
 
     let app = router(state);
     let listener = tokio::net::TcpListener::bind(("0.0.0.0", port)).await?;
     tracing::info!("Listening on http://0.0.0.0:{port}");
-    axum::serve(listener, app).await?;
+    tokio::select! {
+        served = axum::serve(listener, app) => served?,
+        status = mpv.exited() => return Err(format!("mpv exited ({})", status?).into()),
+    }
 
     Ok(())
 }

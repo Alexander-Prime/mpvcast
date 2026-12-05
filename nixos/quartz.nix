@@ -61,11 +61,22 @@
     enable = true;
     user = "mpvcast";
     extraArguments = [ "-s" ];
+    restartIfChanged = true;
     # The single-core Mali-G52 can't keep up with mpv's default shader
     # passes, even at 360p.
     environment.MPV_HOME = "${pkgs.writeTextDir "mpv.conf" "profile=fast\n"}";
     program = lib.getExe mpvcast;
   };
+  # Bring the player back if mpv crashes or is quit at the board, but give up
+  # and leave the console be if it keeps failing.
+  systemd.services.cage-tty1 = {
+    serviceConfig.Restart = "always";
+    unitConfig = {
+      StartLimitIntervalSec = 120;
+      StartLimitBurst = 5;
+    };
+  };
+
   # cage owns tty1. NixOS has getty.target want autovt@tty1 unless a display
   # manager is enabled, and every switch starts getty.target, which would
   # stop cage through its conflict with the getty.
