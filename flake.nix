@@ -30,6 +30,9 @@
             ];
           };
           cargoLock.lockFile = ./Cargo.lock;
+          # The suite runs natively before every deploy, and running it again
+          # under emulation for the board's build only costs time.
+          doCheck = false;
 
           nativeBuildInputs = [ pkgs.makeWrapper ];
           postInstall = ''
