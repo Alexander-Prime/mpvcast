@@ -127,7 +127,35 @@ function renderQueue(queue, currentIndex) {
   );
 }
 
-// The stream opens with the current state and sends every change after it,
-// and EventSource reconnects on its own if the server goes away.
-new EventSource("/events").onmessage = (event) =>
-  render(JSON.parse(event.data));
+// The server pings every 15 seconds while nothing changes.
+const SILENCE_LIMIT_MS = 30_000;
+const RETRY_DELAY_MS = 2_000;
+let events = null;
+let lastHeard = 0;
+
+function connect() {
+  events?.close();
+  const stream = new EventSource("/events");
+  events = stream;
+  lastHeard = Date.now();
+  stream.onmessage = (event) => {
+    lastHeard = Date.now();
+    render(JSON.parse(event.data));
+  };
+  stream.addEventListener("ping", () => (lastHeard = Date.now()));
+  stream.onerror = () => {
+    if (stream === events && stream.readyState === EventSource.CLOSED) {
+      setTimeout(connect, RETRY_DELAY_MS);
+    }
+  };
+}
+
+function reconnectIfSilent() {
+  if (Date.now() - lastHeard > SILENCE_LIMIT_MS) connect();
+}
+
+setInterval(reconnectIfSilent, RETRY_DELAY_MS);
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) reconnectIfSilent();
+});
+connect();

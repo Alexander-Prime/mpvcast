@@ -152,7 +152,9 @@ async fn events(
         },
     );
 
-    Sse::new(stream).keep_alive(sse::KeepAlive::default())
+    Sse::new(stream).keep_alive(
+        sse::KeepAlive::default().event(sse::Event::default().event("ping").data("ping")),
+    )
 }
 
 #[derive(Deserialize)]
@@ -899,6 +901,19 @@ mod tests {
             "unexpected frame: {text}"
         );
         assert!(text.contains(r#""queue":[]"#), "unexpected frame: {text}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_events_stream_pings_while_nothing_changes() {
+        let (client_socket, _mpv_socket) = tokio::io::duplex(1024);
+        let client = Arc::new(MpvClient::new(client_socket));
+        let response = get(client, "/events").await;
+        let mut body = response.into_body();
+        body.frame().await.expect("the stream ended").unwrap();
+
+        let frame = body.frame().await.expect("the stream ended").unwrap();
+        let text = String::from_utf8(frame.into_data().unwrap().to_vec()).unwrap();
+        assert_eq!(text, "event: ping\ndata: ping\n\n");
     }
 
     #[tokio::test]
