@@ -6,6 +6,23 @@
   mpvcastWith,
   ...
 }:
+let
+  # mpv drives the display itself, so hardware-decoded frames go straight
+  # onto a display plane and the GPU only draws mpv's own overlay. Smart0, the
+  # primary plane, is RGB-only; Esmart0, an overlay, takes the decoder's NV12.
+  # The single-core Mali-G52 can't keep up with mpv's default shader passes,
+  # hence the fast profile.
+  mpvConfig = pkgs.writeTextDir "mpv.conf" ''
+    profile=fast
+    vo=gpu
+    gpu-context=drm
+    drm-device=/dev/dri/by-path/platform-display-subsystem-card
+    gpu-hwdec-interop=v4l2request-overlay
+    drm-draw-plane=primary
+    drm-drmprime-video-plane=overlay
+    audio-device=alsa/plughw:CARD=HDMI
+  '';
+in
 {
   imports = [ "${modulesPath}/installer/sd-card/sd-image.nix" ];
 
@@ -57,35 +74,44 @@
       "video"
     ];
   };
-  services.cage = {
-    enable = true;
-    user = "mpvcast";
-    extraArguments = [ "-s" ];
-    restartIfChanged = true;
-    # The single-core Mali-G52 can't keep up with mpv's default shader
-    # passes, even at 360p.
-    environment.MPV_HOME = "${pkgs.writeTextDir "mpv.conf" "profile=fast\n"}";
-    program = lib.getExe (mpvcastWith (import ./v4l2request.nix pkgs));
-  };
-  # Bring the player back if mpv crashes or is quit at the board, but give up
-  # and leave the console be if it keeps failing.
-  systemd.services.cage-tty1 = {
-    serviceConfig.Restart = "always";
+  hardware.graphics.enable = true;
+  security.pam.services.mpvcast.startSession = true;
+
+  systemd.services.mpvcast = {
+    wantedBy = [ "multi-user.target" ];
+    after = [
+      "systemd-user-sessions.service"
+      "systemd-logind.service"
+    ];
+    conflicts = [ "getty@tty1.service" ];
+    environment.MPV_HOME = "${mpvConfig}";
+    serviceConfig = {
+      ExecStart = lib.getExe (mpvcastWith (import ./v4l2request.nix pkgs));
+      User = "mpvcast";
+      PAMName = "mpvcast";
+      TTYPath = "/dev/tty1";
+      TTYReset = true;
+      TTYVHangup = true;
+      TTYVTDisallocate = true;
+      StandardInput = "tty-fail";
+      StandardOutput = "journal";
+      StandardError = "journal";
+      UtmpIdentifier = "%n";
+      UtmpMode = "user";
+      # Bring the player back if mpv crashes or is quit at the board, but give
+      # up and leave the console be if it keeps failing.
+      Restart = "always";
+    };
     unitConfig = {
       StartLimitIntervalSec = 120;
       StartLimitBurst = 5;
     };
   };
 
-  # cage owns tty1. NixOS has getty.target want autovt@tty1 unless a display
-  # manager is enabled, and every switch starts getty.target, which would
-  # stop cage through its conflict with the getty.
+  # mpvcast owns tty1. NixOS has getty.target want autovt@tty1 unless a
+  # display manager is enabled, and every switch starts getty.target, which
+  # would stop mpvcast through its conflict with the getty.
   systemd.targets.getty.wants = lib.mkForce [ ];
-
-  services.pipewire = {
-    enable = true;
-    pulse.enable = true;
-  };
 
   system.stateVersion = "27.05";
 }
