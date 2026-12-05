@@ -3,7 +3,7 @@
   lib,
   pkgs,
   modulesPath,
-  mpvcast,
+  mpvcastWith,
   ...
 }:
 {
@@ -65,7 +65,7 @@
     # The single-core Mali-G52 can't keep up with mpv's default shader
     # passes, even at 360p.
     environment.MPV_HOME = "${pkgs.writeTextDir "mpv.conf" "profile=fast\n"}";
-    program = lib.getExe mpvcast;
+    program = lib.getExe (mpvcastWith (import ./v4l2request.nix pkgs));
   };
   # Bring the player back if mpv crashes or is quit at the board, but give up
   # and leave the console be if it keeps failing.

@@ -63,7 +63,6 @@ impl MpvProcess {
             "--idle=yes",
             "--force-window=immediate",
             "--fullscreen",
-            "--hwdec=auto-safe",
             "--ytdl=yes",
             &ytdl_format,
             "--auto-window-resize=no",
@@ -86,6 +85,9 @@ impl MpvProcess {
             // The status line repeats every frame, and mpvcast reads mpv's
             // state over the socket. Errors still reach stderr.
             .arg("--quiet")
+            // mpv never picks a V4L2 request decoder on its own, so it has to
+            // be named. Where there isn't one, mpv moves on to auto-safe.
+            .arg("--hwdec=v4l2request,auto-safe")
             .args(extra_args)
             // Covers a tidy exit. A process killed outright runs no
             // destructors, which is what bind_lifetime_to_parent is for.
@@ -189,6 +191,19 @@ mod tests {
         assert_eq!(
             mpv.client().get_property("quiet").await.unwrap(),
             serde_json::json!(true)
+        );
+    }
+
+    #[tokio::test]
+    async fn mpv_prefers_v4l2request_decoding() {
+        if !mpv_available() {
+            eprintln!("skipping: mpv not on PATH");
+            return;
+        }
+        let mpv = spawn_headless_for_test().await.unwrap();
+        assert_eq!(
+            mpv.client().get_property("hwdec").await.unwrap(),
+            serde_json::json!(["v4l2request", "auto-safe"])
         );
     }
 

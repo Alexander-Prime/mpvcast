@@ -18,9 +18,8 @@
         "aarch64-linux"
       ];
       forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
-    in
-    {
-      packages = forAllSystems (
+
+      mpvcastBinary =
         pkgs:
         let
           craneLib = crane.mkLib pkgs;
@@ -42,27 +41,38 @@
             doCheck = false;
           };
         in
-        {
-          default = craneLib.buildPackage (
-            commonArgs
-            // {
-              # Built as its own derivation, so only a change to the
-              # dependencies rebuilds them.
-              cargoArtifacts = craneLib.buildDepsOnly commonArgs;
+        craneLib.buildPackage (
+          commonArgs
+          // {
+            # Built as its own derivation, so only a change to the
+            # dependencies rebuilds them.
+            cargoArtifacts = craneLib.buildDepsOnly commonArgs;
+            meta.mainProgram = "mpvcast";
+          }
+        );
 
-              nativeBuildInputs = [ pkgs.makeWrapper ];
-              postInstall = ''
-                wrapProgram $out/bin/mpvcast --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.mpv ]}
-              '';
-
-              meta.mainProgram = "mpvcast";
-            }
-          );
-        }
-      );
+      # mpvcast runs whichever mpv it finds first on its PATH. Wrapping is a
+      # separate step so that pairing it with a different mpv doesn't rebuild
+      # the binary.
+      mpvcastWith =
+        pkgs: mpv:
+        pkgs.runCommand "mpvcast-${(mpvcastBinary pkgs).version}"
+          {
+            nativeBuildInputs = [ pkgs.makeWrapper ];
+            meta.mainProgram = "mpvcast";
+          }
+          ''
+            makeWrapper ${pkgs.lib.getExe (mpvcastBinary pkgs)} $out/bin/mpvcast \
+              --prefix PATH : ${pkgs.lib.makeBinPath [ mpv ]}
+          '';
+    in
+    {
+      packages = forAllSystems (pkgs: {
+        default = mpvcastWith pkgs pkgs.mpv;
+      });
 
       nixosConfigurations.quartz = nixpkgs.lib.nixosSystem {
-        specialArgs.mpvcast = self.packages.aarch64-linux.default;
+        specialArgs.mpvcastWith = mpvcastWith nixpkgs.legacyPackages.aarch64-linux;
         modules = [ ./nixos/quartz.nix ];
       };
     };
