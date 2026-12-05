@@ -7,20 +7,18 @@
   ...
 }:
 let
-  # mpv drives the display itself, so hardware-decoded frames go straight
-  # onto a display plane and the GPU only draws mpv's own overlay. Smart0, the
-  # primary plane, is RGB-only; Esmart0, an overlay, takes the decoder's NV12.
-  # The single-core Mali-G52 can't keep up with mpv's default shader passes,
-  # hence the fast profile.
   mpvConfig = pkgs.writeTextDir "mpv.conf" ''
     profile=fast
     vo=gpu
     gpu-context=drm
     drm-device=/dev/dri/by-path/platform-display-subsystem-card
     gpu-hwdec-interop=v4l2request-overlay
+    # The primary plane is RGB-only, so decoded NV12 frames go on the overlay.
     drm-draw-plane=primary
     drm-drmprime-video-plane=overlay
     audio-device=alsa/plughw:CARD=HDMI
+    # Works around some HDMI devices cutting off the start of an audio stream.
+    audio-wait-open=1
   '';
 in
 {
