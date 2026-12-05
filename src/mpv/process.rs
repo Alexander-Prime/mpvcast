@@ -83,6 +83,9 @@ impl MpvProcess {
         let mut command = Command::new("mpv");
         command
             .arg(format!("--input-ipc-server={}", socket_path.display()))
+            // The status line repeats every frame, and mpvcast reads mpv's
+            // state over the socket. Errors still reach stderr.
+            .arg("--quiet")
             .args(extra_args)
             // Covers a tidy exit. A process killed outright runs no
             // destructors, which is what bind_lifetime_to_parent is for.
@@ -173,6 +176,19 @@ mod tests {
             version.is_string(),
             "expected string version, got {:?}",
             version
+        );
+    }
+
+    #[tokio::test]
+    async fn mpv_runs_without_its_status_line() {
+        if !mpv_available() {
+            eprintln!("skipping: mpv not on PATH");
+            return;
+        }
+        let mpv = spawn_headless_for_test().await.unwrap();
+        assert_eq!(
+            mpv.client().get_property("quiet").await.unwrap(),
+            serde_json::json!(true)
         );
     }
 
