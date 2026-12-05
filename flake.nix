@@ -36,8 +36,7 @@
               ];
             };
             strictDeps = true;
-            # The suite runs natively before every deploy, and running it again
-            # under emulation for the board's build only costs time.
+            # The suite runs natively with cargo test before every deploy.
             doCheck = false;
           };
         in
@@ -55,24 +54,26 @@
       # separate step so that pairing it with a different mpv doesn't rebuild
       # the binary.
       mpvcastWith =
-        pkgs: mpv:
-        pkgs.runCommand "mpvcast-${(mpvcastBinary pkgs).version}"
+        pkgs: binary: mpv:
+        pkgs.runCommand "mpvcast-${binary.version}"
           {
             nativeBuildInputs = [ pkgs.makeWrapper ];
             meta.mainProgram = "mpvcast";
           }
           ''
-            makeWrapper ${pkgs.lib.getExe (mpvcastBinary pkgs)} $out/bin/mpvcast \
+            makeWrapper ${pkgs.lib.getExe binary} $out/bin/mpvcast \
               --prefix PATH : ${pkgs.lib.makeBinPath [ mpv ]}
           '';
     in
     {
       packages = forAllSystems (pkgs: {
-        default = mpvcastWith pkgs pkgs.mpv;
+        default = mpvcastWith pkgs (mpvcastBinary pkgs) pkgs.mpv;
       });
 
       nixosConfigurations.quartz = nixpkgs.lib.nixosSystem {
-        specialArgs.mpvcastWith = mpvcastWith nixpkgs.legacyPackages.aarch64-linux;
+        specialArgs.mpvcastWith = mpvcastWith nixpkgs.legacyPackages.aarch64-linux (
+          mpvcastBinary nixpkgs.legacyPackages.x86_64-linux.pkgsCross.aarch64-multiplatform-musl
+        );
         modules = [ ./nixos/quartz.nix ];
       };
     };
