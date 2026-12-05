@@ -39,5 +39,10 @@
           meta.mainProgram = "mpvcast";
         };
       });
+
+      nixosConfigurations.quartz = nixpkgs.lib.nixosSystem {
+        specialArgs.mpvcast = self.packages.aarch64-linux.default;
+        modules = [ ./nixos/quartz.nix ];
+      };
     };
 }
