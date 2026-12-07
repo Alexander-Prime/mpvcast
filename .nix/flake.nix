@@ -21,6 +21,7 @@
             rustfmt
             rust-analyzer
             clippy
+            esbuild
 
             # Runtime dependencies
             mpv

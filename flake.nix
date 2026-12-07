@@ -31,11 +31,13 @@
               fileset = pkgs.lib.fileset.unions [
                 ./Cargo.toml
                 ./Cargo.lock
+                ./build.rs
                 ./src
-                ./assets
+                ./client
               ];
             };
             strictDeps = true;
+            nativeBuildInputs = [ pkgs.buildPackages.esbuild ];
             # The suite runs natively with cargo test before every deploy.
             doCheck = false;
           };

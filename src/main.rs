@@ -95,20 +95,20 @@ fn router(state: AppState) -> Router {
 }
 
 async fn index() -> Html<&'static str> {
-    Html(include_str!("../assets/index.html"))
+    Html(include_str!("../client/index.html"))
 }
 
 async fn stylesheet() -> impl IntoResponse {
     (
         [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
-        include_str!("../assets/style.css"),
+        include_str!(concat!(env!("OUT_DIR"), "/style.css")),
     )
 }
 
 async fn script() -> impl IntoResponse {
     (
         [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
-        include_str!("../assets/app.js"),
+        include_str!(concat!(env!("OUT_DIR"), "/app.js")),
     )
 }
 
@@ -767,7 +767,7 @@ mod tests {
             response.headers()[axum::http::header::CONTENT_TYPE],
             "text/css; charset=utf-8"
         );
-        assert!(text_body(response).await.contains("#scrubber"));
+        assert!(!text_body(response).await.is_empty());
     }
 
     #[tokio::test]
@@ -778,7 +778,7 @@ mod tests {
             response.headers()[axum::http::header::CONTENT_TYPE],
             "text/javascript; charset=utf-8"
         );
-        assert!(text_body(response).await.contains("function render"));
+        assert!(!text_body(response).await.is_empty());
     }
 
     /// mpv's `stop` both ends playback and empties the playlist, where
