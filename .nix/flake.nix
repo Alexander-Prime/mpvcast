@@ -23,6 +23,10 @@
             clippy
             esbuild
 
+            # Browser tests
+            firefox
+            geckodriver
+
             # Runtime dependencies
             mpv
             yt-dlp

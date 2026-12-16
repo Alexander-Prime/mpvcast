@@ -12,6 +12,8 @@ use std::sync::Arc;
 use tracing_subscriber::EnvFilter;
 
 mod api;
+#[cfg(test)]
+mod browser_tests;
 mod mpv;
 
 use crate::mpv::client::{MpvClient, MpvError, Seek, SignedDuration};
