@@ -17,10 +17,9 @@ let
     drm-draw-plane=primary
     drm-drmprime-video-plane=overlay
     audio-device=alsa/plughw:CARD=HDMI
-    # Works around some HDMI devices cutting off the start of an audio stream.
-    audio-wait-open=1
   '';
-  mpv = (import ./v4l2request.nix pkgs).override { yt-dlp = import ./yt-dlp.nix pkgs; };
+  residentYtDlp = import ./resident-yt-dlp pkgs (import ./yt-dlp.nix pkgs) "/run/resident-yt-dlp/socket";
+  mpv = (import ./v4l2request.nix pkgs).override { yt-dlp = residentYtDlp.client; };
 in
 {
   imports = [ "${modulesPath}/installer/sd-card/sd-image.nix" ];
@@ -104,6 +103,19 @@ in
     unitConfig = {
       StartLimitIntervalSec = 120;
       StartLimitBurst = 5;
+    };
+  };
+
+  systemd.services.resident-yt-dlp = {
+    wantedBy = [ "multi-user.target" ];
+    before = [ "mpvcast.service" ];
+    # The yt-dlp package's own wrapper puts ffmpeg on its PATH.
+    path = [ pkgs.ffmpeg-headless ];
+    serviceConfig = {
+      ExecStart = residentYtDlp.server;
+      User = "mpvcast";
+      RuntimeDirectory = "resident-yt-dlp";
+      Restart = "always";
     };
   };
 

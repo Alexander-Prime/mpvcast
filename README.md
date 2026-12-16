@@ -32,6 +32,16 @@ cargo run -- --port 8080
 
 The address it settled on is logged at startup.
 
+## Testing
+
+```bash
+nix flake check
+```
+
+This runs every test in the project: the Rust suite, including the browser
+tests in headless Firefox, and the tests for the board's resident yt-dlp.
+Inside the dev shell, `cargo test` runs the Rust suite alone.
+
 ## Architecture
 
 Decisions about how mpvcast is built, and the alternatives that were

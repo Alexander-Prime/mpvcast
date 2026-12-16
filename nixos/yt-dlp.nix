@@ -1,5 +1,5 @@
 # yt-dlp ahead of nixpkgs, with its cache of YouTube's preprocessed player
-# script switched on.
+# script switched on and some per-video work trimmed.
 pkgs:
 let
   yt-dlp-ejs = pkgs.python3Packages.buildPythonPackage rec {
@@ -27,6 +27,12 @@ pkgs.yt-dlp.overridePythonAttrs (old: rec {
   dependencies = map (
     dependency: if dependency.pname or null == "yt-dlp-ejs" then yt-dlp-ejs else dependency
   ) old.dependencies;
+  patches = old.patches or [ ] ++ [
+    # Saves rendering tables nothing will print, four times per video.
+    ./patches/yt-dlp-unprinted-tables.patch
+    # Saves choosing extractors again for each video the resident yt-dlp runs.
+    ./patches/yt-dlp-extractor-selection.patch
+  ];
   # Upstream leaves the cache off because nothing removes old players; the
   # board's tmpfiles rule does.
   postPatch = old.postPatch + ''

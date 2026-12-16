@@ -1,0 +1,51 @@
+--- a/yt_dlp/YoutubeDL.py
++++ b/yt_dlp/YoutubeDL.py
+@@ -202,6 +202,11 @@
+     return wrapper
+ 
+ 
++# The extractors chosen for each allowed_extractors setting, kept for the life
++# of the process.
++_selected_extractors = {}
++
++
+ class YoutubeDL:
+     """YoutubeDL class.
+ 
+@@ -939,19 +944,23 @@
+         """
+         Add the InfoExtractors returned by gen_extractors to the end of the list
+         """
+-        all_ies = {ie.IE_NAME.lower(): ie for ie in gen_extractor_classes()}
+-        all_ies['end'] = UnsupportedURLIE()
+-        try:
+-            ie_names = orderedSet_from_options(
+-                self.params.get('allowed_extractors', ['default']), {
+-                    'all': list(all_ies),
+-                    'default': [name for name, ie in all_ies.items() if ie._ENABLED],
+-                }, use_regex=True)
+-        except re.error as e:
+-            raise ValueError(f'Wrong regex for allowed_extractors: {e.pattern}')
+-        for name in ie_names:
+-            self.add_info_extractor(all_ies[name])
+-        self.write_debug(f'Loaded {len(ie_names)} extractors')
++        allowed = tuple(self.params.get('allowed_extractors', ['default']))
++        if allowed not in _selected_extractors:
++            all_ies = {ie.IE_NAME.lower(): ie for ie in gen_extractor_classes()}
++            all_ies['end'] = UnsupportedURLIE
++            try:
++                ie_names = orderedSet_from_options(
++                    list(allowed), {
++                        'all': list(all_ies),
++                        'default': [name for name, ie in all_ies.items() if ie._ENABLED],
++                    }, use_regex=True)
++            except re.error as e:
++                raise ValueError(f'Wrong regex for allowed_extractors: {e.pattern}')
++            _selected_extractors[allowed] = [all_ies[name] for name in ie_names]
++        ies = _selected_extractors[allowed]
++        for ie in ies:
++            self.add_info_extractor(UnsupportedURLIE() if ie is UnsupportedURLIE else ie)
++        self.write_debug(f'Loaded {len(ies)} extractors')
+ 
+     def add_post_processor(self, pp, when='post_process'):
+         """Add a PostProcessor object to the end of the chain."""

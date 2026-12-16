@@ -1,0 +1,18 @@
+--- a/yt_dlp/YoutubeDL.py
++++ b/yt_dlp/YoutubeDL.py
+@@ -3232,10 +3232,11 @@
+             info_copy['urls'] = '\n'.join(f['url'] + f.get('play_path', '') for f in info_dict['requested_formats'])
+         elif info_dict.get('url'):
+             info_copy['urls'] = info_dict['url'] + info_dict.get('play_path', '')
+-        info_copy['formats_table'] = self.render_formats_table(info_dict)
+-        info_copy['thumbnails_table'] = self.render_thumbnails_table(info_dict)
+-        info_copy['subtitles_table'] = self.render_subtitles_table(info_dict.get('id'), info_dict.get('subtitles'))
+-        info_copy['automatic_captions_table'] = self.render_subtitles_table(info_dict.get('id'), info_dict.get('automatic_captions'))
++        if self.params['forceprint'].get(key) or self.params['print_to_file'].get(key):
++            info_copy['formats_table'] = self.render_formats_table(info_dict)
++            info_copy['thumbnails_table'] = self.render_thumbnails_table(info_dict)
++            info_copy['subtitles_table'] = self.render_subtitles_table(info_dict.get('id'), info_dict.get('subtitles'))
++            info_copy['automatic_captions_table'] = self.render_subtitles_table(info_dict.get('id'), info_dict.get('automatic_captions'))
+ 
+         def format_tmpl(tmpl):
+             mobj = re.fullmatch(r'([\w.:,]|-\d|(?P<dict>{([\w.:,]|-\d)+}))+=?', tmpl)
