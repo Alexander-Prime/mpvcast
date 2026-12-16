@@ -20,6 +20,7 @@ let
     # Works around some HDMI devices cutting off the start of an audio stream.
     audio-wait-open=1
   '';
+  mpv = (import ./v4l2request.nix pkgs).override { yt-dlp = import ./yt-dlp.nix pkgs; };
 in
 {
   imports = [ "${modulesPath}/installer/sd-card/sd-image.nix" ];
@@ -84,7 +85,7 @@ in
     conflicts = [ "getty@tty1.service" ];
     environment.MPV_HOME = "${mpvConfig}";
     serviceConfig = {
-      ExecStart = lib.getExe (mpvcastWith (import ./v4l2request.nix pkgs));
+      ExecStart = lib.getExe (mpvcastWith mpv);
       User = "mpvcast";
       PAMName = "mpvcast";
       TTYPath = "/dev/tty1";
@@ -105,6 +106,9 @@ in
       StartLimitBurst = 5;
     };
   };
+
+  # yt-dlp caches about 4 MB per YouTube player version and keeps them all.
+  systemd.tmpfiles.rules = [ "e /home/mpvcast/.cache/yt-dlp/challenge-solver - - - 14d" ];
 
   # mpvcast owns tty1. NixOS has getty.target want autovt@tty1 unless a
   # display manager is enabled, and every switch starts getty.target, which
