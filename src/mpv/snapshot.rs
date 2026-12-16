@@ -16,6 +16,11 @@ pub struct StatusSnapshot {
     pub media_title: Option<String>,
     pub ytdl_format: Option<String>,
     pub errors: Vec<StatusError>,
+    /// Between mpv's `seek` and `playback-restart` events.
+    pub seeking: bool,
+    /// How many times playback has restarted, after a seek or a file load.
+    /// It only grows, so a reader that missed a seek can still tell one happened.
+    pub restarts: u64,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -69,6 +74,15 @@ impl StatusSnapshot {
                 let had_errors = !self.errors.is_empty();
                 self.errors.clear();
                 had_errors
+            }
+            "seek" => {
+                self.seeking = true;
+                true
+            }
+            "playback-restart" => {
+                self.seeking = false;
+                self.restarts += 1;
+                true
             }
             _ => false,
         }
@@ -159,6 +173,18 @@ mod tests {
             json!({"event": "property-change", "id": 3, "name": "duration"}),
         ));
         assert_eq!(snapshot.duration, None);
+    }
+
+    #[test]
+    fn a_seek_is_in_progress_until_playback_restarts() {
+        let mut snapshot = StatusSnapshot::default();
+        assert!(snapshot.apply_event(&event(json!({"event": "seek"}))));
+        assert!(snapshot.seeking);
+        assert_eq!(snapshot.restarts, 0);
+
+        assert!(snapshot.apply_event(&event(json!({"event": "playback-restart"}))));
+        assert!(!snapshot.seeking);
+        assert_eq!(snapshot.restarts, 1);
     }
 
     #[test]

@@ -125,6 +125,7 @@ mod tests {
             media_title: Some("Resolved Title".to_string()),
             ytdl_format: Some(ytdl::format(NonZeroU32::new(1080).unwrap())),
             errors: Vec::new(),
+            ..StatusSnapshot::default()
         }
     }
 

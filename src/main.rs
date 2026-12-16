@@ -122,11 +122,19 @@ async fn get_queue(State(client): State<AppState>) -> Json<Vec<api::Track>> {
     Json(api::queue(&client.status_snapshot()))
 }
 
+/// While playing, the events stream pushes the position each time it crosses
+/// a multiple of this many seconds.
+const POSITION_STEP: f64 = 0.25;
+
 /// Everything the page renders from, so a change needs no follow-up request.
-#[derive(Serialize)]
+#[derive(Clone, PartialEq, Serialize)]
 struct ClientState {
     status: api::Status,
     queue: Vec<api::Track>,
+    #[serde(skip)]
+    seeking: bool,
+    #[serde(skip)]
+    restarts: u64,
 }
 
 impl From<&StatusSnapshot> for ClientState {
@@ -134,6 +142,58 @@ impl From<&StatusSnapshot> for ClientState {
         Self {
             status: api::Status::from(snapshot),
             queue: api::queue(snapshot),
+            seeking: snapshot.seeking,
+            restarts: snapshot.restarts,
+        }
+    }
+}
+
+impl ClientState {
+    /// What to push after `sent`, if anything. A seek or any change besides
+    /// the position and duration pushes the state as it is. Otherwise a
+    /// position crossing into another [`POSITION_STEP`] pushes the state with
+    /// the position at that step's start, and nothing else pushes.
+    fn push_after(mut self, sent: &Self) -> Option<Self> {
+        let seeked = self.seeking || self.restarts != sent.restarts;
+        if seeked || self.without_timing() != sent.without_timing() {
+            return Some(self);
+        }
+        let step = self.position_step();
+        if step == sent.position_step() {
+            return None;
+        }
+        if let (Some(step), Some(playback)) = (step, &mut self.status.playback) {
+            playback.position = Some(step * POSITION_STEP);
+        }
+        Some(self)
+    }
+
+    fn position_step(&self) -> Option<f64> {
+        let position = self.status.playback.as_ref()?.position?;
+        Some((position / POSITION_STEP).floor())
+    }
+
+    fn without_timing(&self) -> Self {
+        let mut state = self.clone();
+        if let Some(playback) = &mut state.status.playback {
+            playback.position = None;
+            playback.duration = None;
+        }
+        state
+    }
+}
+
+/// Waits for the next state worth pushing after `sent`. `None` once mpv's
+/// state is gone.
+async fn next_push(
+    receiver: &mut tokio::sync::watch::Receiver<StatusSnapshot>,
+    sent: &ClientState,
+) -> Option<ClientState> {
+    loop {
+        receiver.changed().await.ok()?;
+        let state = ClientState::from(&*receiver.borrow_and_update());
+        if let Some(push) = state.push_after(sent) {
+            return Some(push);
         }
     }
 }
@@ -142,15 +202,16 @@ async fn events(
     State(client): State<AppState>,
 ) -> Sse<impl Stream<Item = Result<sse::Event, axum::Error>>> {
     let stream = stream::unfold(
-        (client.subscribe(), true),
-        |(mut receiver, opening)| async move {
-            // Emit what mpv last reported before waiting, so a client joining
-            // mid-playback is not left blank until the next change.
-            if !opening && receiver.changed().await.is_err() {
-                return None;
-            }
-            let state = ClientState::from(&*receiver.borrow_and_update());
-            Some((sse::Event::default().json_data(state), (receiver, false)))
+        (client.subscribe(), None),
+        |(mut receiver, sent)| async move {
+            let state = match &sent {
+                // Emit what mpv last reported before waiting, so a client joining
+                // mid-playback is not left blank until the next change.
+                None => ClientState::from(&*receiver.borrow_and_update()),
+                Some(sent) => next_push(&mut receiver, sent).await?,
+            };
+            let event = sse::Event::default().json_data(&state);
+            Some((event, (receiver, Some(state))))
         },
     );
 
@@ -348,6 +409,7 @@ mod tests {
     use axum::body::Body;
     use axum::http::Request;
     use axum::response::Response;
+    use futures_util::StreamExt;
     use http_body_util::BodyExt;
     use serde_json::{Value, json};
     use std::time::Duration;
@@ -916,6 +978,163 @@ mod tests {
         let frame = body.frame().await.expect("the stream ended").unwrap();
         let text = String::from_utf8(frame.into_data().unwrap().to_vec()).unwrap();
         assert_eq!(text, "event: ping\ndata: ping\n\n");
+    }
+
+    /// Opens the events stream on a client whose mpv the returned socket
+    /// speaks for, and consumes the opening document.
+    async fn open_events() -> (axum::body::BodyDataStream, tokio::io::DuplexStream) {
+        let (client_socket, mpv_socket) = tokio::io::duplex(64 * 1024);
+        let client = Arc::new(MpvClient::new(client_socket));
+        let mut documents = get(client, "/events").await.into_body().into_data_stream();
+        next_document(&mut documents).await;
+        (documents, mpv_socket)
+    }
+
+    async fn next_document(documents: &mut axum::body::BodyDataStream) -> Value {
+        let chunk = tokio::time::timeout(Duration::from_secs(5), documents.next())
+            .await
+            .expect("no document arrived")
+            .expect("the stream ended")
+            .unwrap();
+        let text = String::from_utf8(chunk.to_vec()).unwrap();
+        let data = text
+            .strip_prefix("data: ")
+            .unwrap_or_else(|| panic!("not a document: {text}"));
+        serde_json::from_str(data.trim_end()).unwrap()
+    }
+
+    async fn document_where(
+        documents: &mut axum::body::BodyDataStream,
+        wanted: impl Fn(&Value) -> bool,
+    ) -> Value {
+        loop {
+            let document = next_document(documents).await;
+            if wanted(&document) {
+                return document;
+            }
+        }
+    }
+
+    async fn send_event(mpv: &mut tokio::io::DuplexStream, event: Value) {
+        mpv.write_all(format!("{event}\n").as_bytes())
+            .await
+            .unwrap();
+    }
+
+    async fn report(mpv: &mut tokio::io::DuplexStream, property: &str, data: Value) {
+        send_event(
+            mpv,
+            json!({"event": "property-change", "id": 0, "name": property, "data": data}),
+        )
+        .await;
+    }
+
+    /// Opens the events stream on a fake mpv playing one item from the start.
+    async fn open_playing() -> (axum::body::BodyDataStream, tokio::io::DuplexStream) {
+        let (mut documents, mut mpv) = open_events().await;
+        report(
+            &mut mpv,
+            "playlist",
+            json!([{"filename": "https://example.com/a"}]),
+        )
+        .await;
+        report(&mut mpv, "playlist-pos", json!(0)).await;
+        report(&mut mpv, "pause", json!(false)).await;
+        report(&mut mpv, "time-pos", json!(0.0)).await;
+        document_where(&mut documents, |document| {
+            document["status"]["playback"]["position"] == 0.0
+        })
+        .await;
+        (documents, mpv)
+    }
+
+    /// Reports frames `frames` of 60 fps playback at their pace, handing the
+    /// fake mpv back once done.
+    fn play_frames(
+        mut mpv: tokio::io::DuplexStream,
+        frames: std::ops::RangeInclusive<u32>,
+    ) -> tokio::task::JoinHandle<tokio::io::DuplexStream> {
+        tokio::spawn(async move {
+            for frame in frames {
+                tokio::time::sleep(Duration::from_secs(1) / 60).await;
+                report(&mut mpv, "time-pos", json!(f64::from(frame) / 60.0)).await;
+            }
+            mpv
+        })
+    }
+
+    fn position(document: &Value) -> &Value {
+        &document["status"]["playback"]["position"]
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn playback_pushes_each_quarter_second_it_crosses() {
+        let (mut documents, mpv) = open_playing().await;
+        let _mpv_stays_connected = play_frames(mpv, 1..=30);
+
+        let mut positions = Vec::new();
+        while positions.last() != Some(&json!(0.5)) {
+            positions.push(position(&next_document(&mut documents).await).clone());
+        }
+        assert_eq!(positions, [json!(0.25), json!(0.5)]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn pausing_pushes_the_precise_position() {
+        let (mut documents, mut mpv) = open_playing().await;
+        report(&mut mpv, "time-pos", json!(0.1)).await;
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        report(&mut mpv, "pause", json!(true)).await;
+
+        let document = next_document(&mut documents).await;
+        assert_eq!(document["status"]["playback"]["paused"], true);
+        assert_eq!(position(&document), 0.1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_seek_pushes_the_precise_position() {
+        let (mut documents, mut mpv) = open_playing().await;
+        let _mpv_stays_connected = tokio::spawn(async move {
+            for event in [
+                json!({"event": "seek"}),
+                json!({"event": "property-change", "id": 0, "name": "time-pos", "data": 10.3}),
+                json!({"event": "playback-restart"}),
+            ] {
+                send_event(&mut mpv, event).await;
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            mpv
+        });
+
+        let moved = document_where(&mut documents, |document| position(document) != 0.0).await;
+        assert_eq!(position(&moved), 10.3);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_seek_that_finished_before_the_stream_looked_pushes_the_precise_position() {
+        let (mut documents, mut mpv) = open_playing().await;
+        for event in [
+            json!({"event": "seek"}),
+            json!({"event": "property-change", "id": 0, "name": "time-pos", "data": 10.3}),
+            json!({"event": "playback-restart"}),
+        ] {
+            send_event(&mut mpv, event).await;
+        }
+
+        let document = next_document(&mut documents).await;
+        assert_eq!(position(&document), 10.3);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_duration_change_alone_pushes_nothing() {
+        let (mut documents, mut mpv) = open_playing().await;
+        report(&mut mpv, "duration", json!(100.0)).await;
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        let _mpv_stays_connected = play_frames(mpv, 1..=15);
+
+        let document = next_document(&mut documents).await;
+        assert_eq!(position(&document), 0.25);
+        assert_eq!(document["status"]["playback"]["duration"], 100.0);
     }
 
     #[tokio::test]
