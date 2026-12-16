@@ -1,15 +1,18 @@
 import { useState } from "preact/hooks";
 import { send } from "../api.js";
+import { conflate } from "../conflate.js";
 import "./Volume.css";
+
+const sendVolume = conflate((volume) => send("PATCH", "/status", { volume }));
 
 export const Volume = ({ volume, muted }) => {
   // Holds the dragged volume, so incoming updates don't move the thumb under a finger.
   const [dragged, setDragged] = useState(null);
   const muteLabel = muted ? "Unmute" : "Mute";
 
-  const setVolume = async (event) => {
-    setDragged(null);
-    await send("PATCH", "/status", { volume: Number(event.target.value) });
+  const drag = (event) => {
+    setDragged(event.target.value);
+    sendVolume(Number(event.target.value));
   };
 
   return (
@@ -30,8 +33,8 @@ export const Volume = ({ volume, muted }) => {
         value={dragged ?? volume}
         title="Volume"
         aria-label="Volume"
-        onInput={(event) => setDragged(event.target.value)}
-        onChange={setVolume}
+        onInput={drag}
+        onChange={() => setDragged(null)}
       />
     </div>
   );

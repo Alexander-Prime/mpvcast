@@ -5,6 +5,7 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
+use fantoccini::actions::{InputSource, MOUSE_BUTTON_LEFT, MouseActions, PointerAction};
 use fantoccini::{Client, ClientBuilder, Locator, elements::Element, key::Key};
 use hyper_util::client::legacy::connect::HttpConnector;
 use serde_json::{Value, json};
@@ -28,6 +29,11 @@ struct FakeMpv {
 
 impl FakeMpv {
     fn start() -> (Arc<MpvClient>, Self) {
+        Self::start_answering_after(Duration::ZERO)
+    }
+
+    /// A fake mpv that takes `delay` to answer each command.
+    fn start_answering_after(delay: Duration) -> (Arc<MpvClient>, Self) {
         let (client_socket, mpv_socket) = tokio::io::duplex(64 * 1024);
         let (read_half, mut write_half) = tokio::io::split(mpv_socket);
         let (outgoing, mut to_send) = mpsc::unbounded_channel::<Value>();
@@ -48,6 +54,7 @@ impl FakeMpv {
             while let Ok(Some(line)) = lines.next_line().await {
                 let request: Value = serde_json::from_str(&line).unwrap();
                 let _ = seen.send(request["command"].clone());
+                tokio::time::sleep(delay).await;
                 let reply = json!({"error": "success", "request_id": request["request_id"]});
                 let _ = replies.send(reply);
             }
@@ -88,6 +95,15 @@ impl FakeMpv {
             .await
             .expect("mpv received no command")
             .expect("the fake mpv stopped")
+    }
+
+    /// Skips commands until `expected` arrives, returning how many arrived in all.
+    async fn wait_for_command(&mut self, expected: Value) -> usize {
+        let mut count = 1;
+        while self.next_command().await != expected {
+            count += 1;
+        }
+        count
     }
 }
 
@@ -187,6 +203,20 @@ impl Page {
     async fn wait_for_text(&self, text: &str) {
         self.find(&format!(r#"//*[normalize-space(text())="{text}"]"#))
             .await;
+    }
+
+    /// Drags the volume slider from its centre to just past its right end in
+    /// `steps` movements, then releases it.
+    async fn drag_volume_to_the_top(&self, steps: usize) {
+        let slider = self.field("Volume").await;
+        let (_, _, slider_width, _) = slider.rectangle().await.unwrap();
+        let step = (slider_width / 2.0 + 10.0) / steps as f64;
+        let drag = (0..steps)
+            .fold(press(slider), |actions, _| actions.then(move_right(step)))
+            .then(PointerAction::Up {
+                button: MOUSE_BUTTON_LEFT,
+            });
+        self.browser.perform_actions(drag).await.unwrap();
     }
 
     async fn wait_for_queue(&self, expected: &[&str]) {
@@ -414,6 +444,75 @@ async fn the_volume_slider_sets_the_volume() {
         mpv.next_command().await,
         json!(["set_property", "volume", 51])
     );
+}
+
+#[tokio::test]
+async fn dragging_the_volume_slider_changes_the_volume_before_release() {
+    let (client, mut mpv) = FakeMpv::start();
+    mpv.report_playing();
+    let page = Page::open(client).await;
+    page.wait_for_text("First").await;
+
+    let slider = page.field("Volume").await;
+    let press_and_drag = press(slider).then(move_right(40.0));
+    page.browser.perform_actions(press_and_drag).await.unwrap();
+
+    let command = mpv.next_command().await;
+    assert_eq!(command[0], "set_property");
+    assert_eq!(command[1], "volume");
+    page.browser.release_actions().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_dragged_volume_settles_where_the_slider_is_released() {
+    let (client, mut mpv) = FakeMpv::start_answering_after(Duration::from_millis(200));
+    mpv.report_playing();
+    let page = Page::open(client).await;
+    page.wait_for_text("First").await;
+
+    page.drag_volume_to_the_top(10).await;
+    mpv.wait_for_command(json!(["set_property", "volume", 100]))
+        .await;
+}
+
+#[tokio::test]
+async fn a_fast_volume_drag_waits_for_mpv_between_changes() {
+    let (client, mut mpv) = FakeMpv::start_answering_after(Duration::from_millis(200));
+    mpv.report_playing();
+    let page = Page::open(client).await;
+    page.wait_for_text("First").await;
+
+    let steps = 10;
+    page.drag_volume_to_the_top(steps).await;
+    let commands = mpv
+        .wait_for_command(json!(["set_property", "volume", 100]))
+        .await;
+    assert!(
+        commands < steps / 2,
+        "mpv saw {commands} commands for a {steps}-step drag"
+    );
+}
+
+/// Presses the left mouse button at the centre of `element`.
+fn press(element: Element) -> MouseActions {
+    MouseActions::new("mouse".into())
+        .then(PointerAction::MoveToElement {
+            element,
+            duration: None,
+            x: 0.0,
+            y: 0.0,
+        })
+        .then(PointerAction::Down {
+            button: MOUSE_BUTTON_LEFT,
+        })
+}
+
+fn move_right(pixels: f64) -> PointerAction {
+    PointerAction::MoveBy {
+        duration: None,
+        x: pixels,
+        y: 0.0,
+    }
 }
 
 #[tokio::test]
