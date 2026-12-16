@@ -1,0 +1,8 @@
+.Transport {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.Transport-button {
+  flex: 1;
+}

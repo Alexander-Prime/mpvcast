@@ -1,0 +1,10 @@
+.Volume {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.Volume-slider {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+}

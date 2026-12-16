@@ -1,0 +1,13 @@
+.NowPlaying-title {
+  font-weight: bold;
+  overflow-wrap: anywhere;
+}
+
+.NowPlaying-scrubber {
+  width: 100%;
+  padding: 0;
+}
+
+.NowPlaying-clock {
+  font-variant-numeric: tabular-nums;
+}

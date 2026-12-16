@@ -1,0 +1,17 @@
+.Queue-list {
+  padding-left: 1.5rem;
+}
+
+.Queue-list-item.is-current {
+  font-weight: bold;
+}
+
+.Queue-list-item-playButton {
+  display: block;
+  width: 100%;
+  border: none;
+  background: none;
+  color: inherit;
+  text-align: left;
+  overflow-wrap: anywhere;
+}

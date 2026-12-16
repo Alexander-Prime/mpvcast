@@ -76,7 +76,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 fn router(state: AppState) -> Router {
     Router::new()
         .route("/", get(index))
-        .route("/style.css", get(stylesheet))
+        .route("/app.css", get(stylesheet))
         .route("/app.js", get(script))
         .route("/status", get(get_status).patch(patch_status))
         .route(
@@ -103,7 +103,7 @@ async fn index() -> Html<&'static str> {
 async fn stylesheet() -> impl IntoResponse {
     (
         [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
-        include_str!(concat!(env!("OUT_DIR"), "/style.css")),
+        include_str!(concat!(env!("OUT_DIR"), "/app.css")),
     )
 }
 
@@ -763,7 +763,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_stylesheet_is_served_as_css() {
-        let response = get(idle_client(), "/style.css").await;
+        let response = get(idle_client(), "/app.css").await;
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(
             response.headers()[axum::http::header::CONTENT_TYPE],

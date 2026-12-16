@@ -1,0 +1,23 @@
+.AddLink-dialog {
+  width: min(36rem, calc(100% - 2rem));
+  box-sizing: border-box;
+}
+
+.AddLink-dialog::backdrop {
+  background: rgb(0 0 0 / 0.6);
+}
+
+.AddLink-dialog-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.AddLink-dialog-form-actions {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.AddLink-dialog-form-actions-button {
+  flex: auto;
+}
