@@ -302,13 +302,19 @@ async fn the_transport_buttons_reach_mpv() {
     page.button("Previous").await.click().await.unwrap();
     assert_eq!(mpv.next_command().await, json!(["playlist-prev"]));
     page.button("Back 10 seconds").await.click().await.unwrap();
-    assert_eq!(mpv.next_command().await, json!(["seek", -10.0, "relative"]));
+    assert_eq!(
+        mpv.next_command().await,
+        json!(["seek", -10.0, "relative+exact"])
+    );
     page.button("Forward 10 seconds")
         .await
         .click()
         .await
         .unwrap();
-    assert_eq!(mpv.next_command().await, json!(["seek", 10.0, "relative"]));
+    assert_eq!(
+        mpv.next_command().await,
+        json!(["seek", 10.0, "relative+exact"])
+    );
 }
 
 #[tokio::test]

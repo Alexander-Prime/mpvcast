@@ -1191,7 +1191,10 @@ mod tests {
         )
         .await;
         assert_eq!(response.status(), StatusCode::NO_CONTENT);
-        assert_eq!(mpv.await.unwrap(), vec![json!(["seek", -10.0, "relative"])]);
+        assert_eq!(
+            mpv.await.unwrap(),
+            vec![json!(["seek", -10.0, "relative+exact"])]
+        );
     }
 
     /// The value goes through untouched, and a position past the end

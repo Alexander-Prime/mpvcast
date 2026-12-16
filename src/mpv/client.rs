@@ -154,7 +154,8 @@ impl MpvClient {
     pub async fn seek(&self, seek: Seek) -> Result<()> {
         let (target, mode) = match seek {
             Seek::Absolute(d) => (d.as_secs_f64(), "absolute"),
-            Seek::Relative(d) => (d.as_secs_f64(), "relative"),
+            // mpv snaps relative seeks to a keyframe unless they ask to be exact.
+            Seek::Relative(d) => (d.as_secs_f64(), "relative+exact"),
         };
         self.send(vec![json!("seek"), json!(target), json!(mode)])
             .await?;
@@ -489,10 +490,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn seek_relative_sends_relative_flag() {
+    async fn seek_relative_sends_exact_relative_flags() {
         let (client_side, mpv_side) = tokio::io::duplex(1024);
         let client = MpvClient::new(client_side);
-        let mpv_task = scripted_mpv(mpv_side, json!(["seek", 10.0, "relative"]), json!(null));
+        let mpv_task = scripted_mpv(
+            mpv_side,
+            json!(["seek", 10.0, "relative+exact"]),
+            json!(null),
+        );
         client
             .seek(Seek::Relative(SignedDuration::from_secs_f64(10.0)))
             .await
@@ -504,7 +509,11 @@ mod tests {
     async fn seek_relative_supports_negative_delta() {
         let (client_side, mpv_side) = tokio::io::duplex(1024);
         let client = MpvClient::new(client_side);
-        let mpv_task = scripted_mpv(mpv_side, json!(["seek", -10.0, "relative"]), json!(null));
+        let mpv_task = scripted_mpv(
+            mpv_side,
+            json!(["seek", -10.0, "relative+exact"]),
+            json!(null),
+        );
         client
             .seek(Seek::Relative(SignedDuration::from_secs_f64(-10.0)))
             .await
