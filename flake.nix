@@ -85,10 +85,10 @@
 
       checks = forAllSystems (pkgs: {
         mpvcast = (crate pkgs).tests;
-        resident-yt-dlp = pkgs.runCommand "resident-yt-dlp-tests" { nativeBuildInputs = [ pkgs.deno ]; } ''
+        yt-dlp-service = pkgs.runCommand "yt-dlp-service-tests" { nativeBuildInputs = [ pkgs.deno ]; } ''
           # deno keeps its caches under HOME.
           export HOME=$TMPDIR
-          ${pkgs.python3.interpreter} ${./nixos/resident-yt-dlp}/test.py
+          ${pkgs.python3.interpreter} ${./nixos/yt-dlp-service}/test.py
           touch $out
         '';
       });

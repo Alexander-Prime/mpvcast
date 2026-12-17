@@ -18,8 +18,8 @@ let
     drm-drmprime-video-plane=overlay
     audio-device=alsa/plughw:CARD=HDMI
   '';
-  residentYtDlp = import ./resident-yt-dlp pkgs (import ./yt-dlp.nix pkgs) "/run/resident-yt-dlp/socket";
-  mpv = (import ./v4l2request.nix pkgs).override { yt-dlp = residentYtDlp.client; };
+  ytDlpService = import ./yt-dlp-service pkgs (import ./yt-dlp.nix pkgs) "/run/yt-dlp/socket";
+  mpv = (import ./v4l2request.nix pkgs).override { yt-dlp = ytDlpService.client; };
 in
 {
   imports = [ "${modulesPath}/installer/sd-card/sd-image.nix" ];
@@ -84,7 +84,7 @@ in
     conflicts = [ "getty@tty1.service" ];
     environment.MPV_HOME = "${mpvConfig}";
     serviceConfig = {
-      ExecStart = lib.getExe (mpvcastWith mpv residentYtDlp.client);
+      ExecStart = lib.getExe (mpvcastWith mpv ytDlpService.client);
       User = "mpvcast";
       PAMName = "mpvcast";
       TTYPath = "/dev/tty1";
@@ -106,15 +106,15 @@ in
     };
   };
 
-  systemd.services.resident-yt-dlp = {
+  systemd.services.yt-dlp = {
     wantedBy = [ "multi-user.target" ];
     before = [ "mpvcast.service" ];
     # The yt-dlp package's own wrapper puts ffmpeg on its PATH.
     path = [ pkgs.ffmpeg-headless ];
     serviceConfig = {
-      ExecStart = residentYtDlp.server;
+      ExecStart = ytDlpService.server;
       User = "mpvcast";
-      RuntimeDirectory = "resident-yt-dlp";
+      RuntimeDirectory = "yt-dlp";
       Restart = "always";
     };
   };

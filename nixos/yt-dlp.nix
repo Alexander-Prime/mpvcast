@@ -30,7 +30,7 @@ pkgs.yt-dlp.overridePythonAttrs (old: rec {
   patches = old.patches or [ ] ++ [
     # Saves rendering tables nothing will print, four times per video.
     ./patches/yt-dlp-unprinted-tables.patch
-    # Saves choosing extractors again for each video the resident yt-dlp runs.
+    # Saves choosing extractors again for each video the yt-dlp service runs.
     ./patches/yt-dlp-extractor-selection.patch
   ];
   # Upstream leaves the cache off because nothing removes old players; the

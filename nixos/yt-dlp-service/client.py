@@ -1,6 +1,6 @@
 #!@python@ -IS
-"""Stands in for yt-dlp by handing its command line to the resident server,
-or to a fresh yt-dlp when the server isn't listening."""
+"""Stands in for yt-dlp by handing its command line to the yt-dlp service,
+or to a fresh yt-dlp when the service isn't listening."""
 
 import json
 import os

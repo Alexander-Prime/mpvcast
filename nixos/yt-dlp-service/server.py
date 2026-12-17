@@ -30,7 +30,7 @@ from yt_dlp.extractor.youtube.jsc._builtin.deno import DenoJCP
 from yt_dlp.extractor.youtube.jsc.provider import JsChallengeProviderError
 
 
-def start_resident_deno(deno, socket_path):
+def start_deno(deno, socket_path):
     process = subprocess.Popen([
         deno, "run", "--no-prompt", "--no-config", "--no-remote", "--no-npm", "--no-lock",
         f"--allow-net=unix:{socket_path}",
@@ -47,7 +47,7 @@ def exit_after(process):
     os._exit(1)
 
 
-def solve_in_resident_deno(provider, script):
+def solve_in_deno(provider, script):
     with socket.socket(socket.AF_UNIX) as connection:
         connection.connect(DENO_SOCKET)
         connection.sendall(script.encode())
@@ -100,8 +100,8 @@ class Handler(socketserver.StreamRequestHandler):
 if __name__ == "__main__":
     SOCKET, DENO = sys.argv[1:]
     DENO_SOCKET = f"{SOCKET}.deno"
-    start_resident_deno(DENO, DENO_SOCKET)
-    DenoJCP._run_js_runtime = solve_in_resident_deno
+    start_deno(DENO, DENO_SOCKET)
+    DenoJCP._run_js_runtime = solve_in_deno
     # Each run's fork inherits what the first YoutubeDL loads and caches.
     yt_dlp.YoutubeDL().close()
     with socketserver.ForkingUnixStreamServer(SOCKET, Handler) as server:

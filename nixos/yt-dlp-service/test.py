@@ -76,7 +76,7 @@ def is_running(pid):
     return state != "Z"
 
 
-class ResidentYtDlp(unittest.TestCase):
+class YtDlpService(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -164,7 +164,7 @@ class ResidentYtDlp(unittest.TestCase):
         client.wait()
         wait_until(lambda: not is_running(run))
 
-    def test_challenge_scripts_run_in_the_resident_deno(self):
+    def test_challenge_scripts_are_solved_in_deno(self):
         self.assertEqual(self.run_client("solve", "console.log(6 * 7)").stdout, "42\n")
 
     def test_successive_challenge_scripts_share_one_deno(self):
