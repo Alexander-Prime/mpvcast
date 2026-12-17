@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::sync::{Mutex, oneshot, watch};
+use tokio::sync::{Mutex, broadcast, oneshot, watch};
 
 use crate::mpv::protocol::{Command, Message, Reply};
 use crate::mpv::snapshot::StatusSnapshot;
@@ -55,6 +55,7 @@ pub struct MpvClient {
     next_request_id: AtomicU64,
     pending: Pending,
     status_tx: Arc<watch::Sender<StatusSnapshot>>,
+    script_messages: broadcast::Sender<Vec<String>>,
 }
 
 impl MpvClient {
@@ -66,17 +67,33 @@ impl MpvClient {
         let pending: Pending = Arc::new(Mutex::new(HashMap::new()));
         let (status_tx, _) = watch::channel(StatusSnapshot::default());
         let status_tx = Arc::new(status_tx);
+        // Scripts send a message at a time and wait for an answer.
+        let (script_messages, _) = broadcast::channel(16);
         tokio::spawn(reader_loop(
             reader,
             Arc::clone(&pending),
             Arc::clone(&status_tx),
+            script_messages.clone(),
         ));
         Self {
             writer: Mutex::new(Box::new(writer)),
             next_request_id: AtomicU64::new(1),
             pending,
             status_tx,
+            script_messages,
         }
+    }
+
+    /// The arguments of each `script-message` broadcast in mpv from now on.
+    pub fn script_messages(&self) -> broadcast::Receiver<Vec<String>> {
+        self.script_messages.subscribe()
+    }
+
+    /// Broadcasts a `script-message` with `args` to mpv's scripts.
+    pub async fn script_message(&self, args: &[&str]) -> Result<()> {
+        let command = std::iter::once("script-message").chain(args.iter().copied());
+        self.send(command.map(Value::from).collect()).await?;
+        Ok(())
     }
 
     /// Watch the status for changes. The receiver carries the current snapshot,
@@ -198,6 +215,7 @@ async fn reader_loop<R: AsyncRead + Unpin>(
     reader: R,
     pending: Pending,
     status_tx: Arc<watch::Sender<StatusSnapshot>>,
+    script_messages: broadcast::Sender<Vec<String>>,
 ) {
     let mut reader = BufReader::new(reader);
     let mut line = String::new();
@@ -217,6 +235,12 @@ async fn reader_loop<R: AsyncRead + Unpin>(
                 if let Some(tx) = pending.lock().await.remove(&id) {
                     let _ = tx.send(reply);
                 }
+            }
+            Ok(Message::Event(event)) if event.event == "client-message" => {
+                let args = event.extra.get("args").and_then(Value::as_array);
+                let args = args.into_iter().flatten().filter_map(Value::as_str);
+                // Sending fails only when nobody is listening.
+                let _ = script_messages.send(args.map(String::from).collect());
             }
             Ok(Message::Event(event)) => {
                 status_tx.send_if_modified(|snapshot| snapshot.apply_event(&event));
@@ -380,6 +404,45 @@ mod tests {
         let r2 = h2.await.unwrap().unwrap();
         assert_eq!(r1, json!("alpha"));
         assert_eq!(r2, json!("beta"));
+        mpv_task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn script_messages_carry_their_arguments() {
+        let (client_side, mpv_side) = tokio::io::duplex(1024);
+        let client = MpvClient::new(client_side);
+        let mut messages = client.script_messages();
+
+        let mpv_task = tokio::spawn(async move {
+            let (_read_half, mut write_half) = tokio::io::split(mpv_side);
+            let event = json!({"event": "client-message", "args": ["mpvcast-load", "https://a"]});
+            write_half
+                .write_all(format!("{}\n", event).as_bytes())
+                .await
+                .unwrap();
+        });
+
+        let message = tokio::time::timeout(std::time::Duration::from_secs(1), messages.recv())
+            .await
+            .expect("timed out waiting for the message")
+            .unwrap();
+        assert_eq!(message, ["mpvcast-load", "https://a"]);
+        mpv_task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn script_message_sends_expected_command() {
+        let (client_side, mpv_side) = tokio::io::duplex(1024);
+        let client = MpvClient::new(client_side);
+        let mpv_task = scripted_mpv(
+            mpv_side,
+            json!(["script-message", "mpvcast-continue-load"]),
+            json!(null),
+        );
+        client
+            .script_message(&["mpvcast-continue-load"])
+            .await
+            .unwrap();
         mpv_task.await.unwrap();
     }
 

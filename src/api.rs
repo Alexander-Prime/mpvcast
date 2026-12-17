@@ -265,14 +265,15 @@ mod tests {
     }
 
     fn resolution(outcome: Result<Option<&str>, &str>) -> Resolution {
-        Resolution {
-            format: "best".to_string(),
-            outcome: outcome
+        Resolution::new(
+            "best",
+            outcome
                 .map(|title| Description {
                     title: title.map(String::from),
+                    ..Description::default()
                 })
                 .map_err(String::from),
-        }
+        )
     }
 
     #[test]

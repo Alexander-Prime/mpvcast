@@ -19,7 +19,7 @@ let
     audio-device=alsa/plughw:CARD=HDMI
   '';
   ytDlpService = import ./yt-dlp-service pkgs (import ./yt-dlp.nix pkgs) "/run/yt-dlp/socket";
-  mpv = (import ./v4l2request.nix pkgs).override { yt-dlp = ytDlpService.client; };
+  mpv = import ./v4l2request.nix pkgs;
 in
 {
   imports = [ "${modulesPath}/installer/sd-card/sd-image.nix" ];

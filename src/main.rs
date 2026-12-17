@@ -15,6 +15,7 @@ use tracing_subscriber::EnvFilter;
 mod api;
 #[cfg(test)]
 mod browser_tests;
+mod loader;
 mod mpv;
 mod resolver;
 
@@ -91,6 +92,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tokio::spawn({
         let resolver = Arc::clone(&resolver);
         async move { resolver.follow_queue(queue).await }
+    });
+    let messages = mpv.client().script_messages();
+    tokio::spawn({
+        let (client, resolver) = (mpv.client(), Arc::clone(&resolver));
+        async move { loader::answer_loads(messages, &client, &resolver).await }
     });
 
     let app = router(AppState {
@@ -1107,12 +1113,13 @@ mod tests {
 
         resolver.record(
             "https://example.com/a",
-            Resolution {
-                format: "best".to_string(),
-                outcome: Ok(Description {
+            Resolution::new(
+                "best",
+                Ok(Description {
                     title: Some("Resolved".to_string()),
+                    ..Description::default()
                 }),
-            },
+            ),
         );
 
         document_where(&mut documents, |document| {

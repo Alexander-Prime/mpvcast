@@ -1,3 +1,4 @@
+use std::io::Write;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
@@ -13,6 +14,9 @@ use crate::mpv::client::{MpvClient, MpvError};
 use crate::mpv::ytdl;
 
 const DEFAULT_MAX_HEIGHT: NonZeroU32 = NonZeroU32::new(1080).unwrap();
+
+/// An mpv script that holds each load until mpvcast has said what to open.
+const LOAD_HOOK: &str = include_str!("load_hook.lua");
 
 #[derive(Debug, thiserror::Error)]
 pub enum MpvProcessError {
@@ -53,6 +57,7 @@ fn bind_lifetime_to_parent(command: &mut Command) {
 pub struct MpvProcess {
     child: Child,
     socket_path: PathBuf,
+    load_hook_path: PathBuf,
     client: Arc<MpvClient>,
 }
 
@@ -63,7 +68,6 @@ impl MpvProcess {
             "--idle=yes",
             "--force-window=immediate",
             "--fullscreen",
-            "--ytdl=yes",
             &ytdl_format,
             "--auto-window-resize=no",
         ])
@@ -72,16 +76,24 @@ impl MpvProcess {
 
     async fn spawn_inner(extra_args: &[&str]) -> Result<Self, MpvProcessError> {
         static SPAWNS: AtomicU32 = AtomicU32::new(0);
-        let socket_path = PathBuf::from(format!(
-            "/tmp/mpvcast-{}-{}.sock",
+        let stem = format!(
+            "/tmp/mpvcast-{}-{}",
             std::process::id(),
             SPAWNS.fetch_add(1, Ordering::Relaxed)
-        ));
+        );
+        let socket_path = PathBuf::from(format!("{stem}.sock"));
         let _ = std::fs::remove_file(&socket_path);
+        let load_hook_path = PathBuf::from(format!("{stem}.lua"));
+        let _ = std::fs::remove_file(&load_hook_path);
+        std::fs::File::create_new(&load_hook_path)?.write_all(LOAD_HOOK.as_bytes())?;
 
         let mut command = Command::new("mpv");
         command
             .arg(format!("--input-ipc-server={}", socket_path.display()))
+            // mpvcast resolves links with yt-dlp itself, and the load hook
+            // lets it tell mpv what to open for each one.
+            .arg("--ytdl=no")
+            .arg(format!("--script={}", load_hook_path.display()))
             // The status line repeats every frame, and mpvcast reads mpv's
             // state over the socket. Errors still reach stderr.
             .arg("--quiet")
@@ -102,6 +114,7 @@ impl MpvProcess {
         Ok(Self {
             child,
             socket_path,
+            load_hook_path,
             client,
         })
     }
@@ -139,6 +152,7 @@ impl MpvProcess {
 impl Drop for MpvProcess {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.socket_path);
+        let _ = std::fs::remove_file(&self.load_hook_path);
     }
 }
 
@@ -205,6 +219,54 @@ mod tests {
             mpv.client().get_property("hwdec").await.unwrap(),
             serde_json::json!(["v4l2request", "auto-safe"])
         );
+    }
+
+    #[tokio::test]
+    async fn each_load_waits_for_mpvcast_to_say_what_to_open() {
+        if !mpv_available() {
+            eprintln!("skipping: mpv not on PATH");
+            return;
+        }
+        let mpv = spawn_headless_for_test().await.unwrap();
+        let client = mpv.client();
+        let mut messages = client.script_messages();
+        let mut status = client.subscribe();
+        assert_eq!(
+            client.get_property("ytdl").await.unwrap(),
+            serde_json::json!(false)
+        );
+
+        client
+            .loadfile("https://example.invalid/video")
+            .await
+            .unwrap();
+        let message = tokio::time::timeout(Duration::from_secs(5), messages.recv())
+            .await
+            .expect("the load was never announced")
+            .unwrap();
+        assert_eq!(message, ["mpvcast-load", "https://example.invalid/video"]);
+        client
+            .set_property("stream-open-filename", "av://lavfi:anullsrc")
+            .await
+            .unwrap();
+        client
+            .set_property("file-local-options/force-media-title", "Opened")
+            .await
+            .unwrap();
+        client
+            .script_message(&["mpvcast-continue-load"])
+            .await
+            .unwrap();
+
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            status.wait_for(|status| {
+                status.restarts > 0 && status.media_title.as_deref() == Some("Opened")
+            }),
+        )
+        .await
+        .expect("mpv never played what it was told to open")
+        .unwrap();
     }
 
     #[tokio::test]
