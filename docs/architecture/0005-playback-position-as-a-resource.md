@@ -23,10 +23,10 @@ taking `{"seconds": float}`. `PATCH` adjusts it, taking `{"delta": float}`,
 and maps onto mpv's relative seek.
 
 Both respond `409` when nothing is loaded, since there is no position
-without a loaded item (ADR 4).
+without a loaded item (ADR 0004).
 
 Values reach mpv unchanged, even out of bounds. mpvcast does not clamp or
-otherwise interpret them (ADR 2).
+otherwise interpret them (ADR 0002).
 
 ## Consequences
 

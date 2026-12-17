@@ -4,7 +4,8 @@ Date: 2026-08-19
 
 ## Status
 
-Accepted
+Accepted. Resolving URLs is superseded by
+[ADR 0007: mpvcast resolves links through yt-dlp](0007-mpvcast-resolves-links-through-yt-dlp.md).
 
 ## Context
 

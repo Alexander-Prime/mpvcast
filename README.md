@@ -39,7 +39,8 @@ nix flake check
 ```
 
 This runs every test in the project: the Rust suite, including the browser
-tests in headless Firefox, and the tests for the board's resident yt-dlp.
+tests in headless Firefox, and the tests for the long-lived yt-dlp service
+that the Quartz64's NixOS configuration runs.
 Inside the dev shell, `cargo test` runs the Rust suite alone.
 
 ## Architecture
