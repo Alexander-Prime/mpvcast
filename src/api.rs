@@ -3,6 +3,7 @@ use std::num::NonZeroU32;
 
 use crate::mpv::snapshot::StatusSnapshot;
 use crate::mpv::ytdl;
+use crate::resolver::Resolutions;
 
 /// A queue entry, and the shape of the currently playing item. `title` comes
 /// from media metadata and stays `None` until mpv has resolved it.
@@ -83,21 +84,29 @@ fn volume(reported: Option<f64>) -> u8 {
     reported.unwrap_or(100.0).clamp(0.0, 100.0).round() as u8
 }
 
-pub fn queue(snapshot: &StatusSnapshot) -> Vec<Track> {
+/// mpv's playlist, with the title yt-dlp reported for each link, or mpv's
+/// own title where yt-dlp has reported none.
+pub fn queue(snapshot: &StatusSnapshot, resolutions: &Resolutions) -> Vec<Track> {
     snapshot
         .playlist
         .iter()
         .map(|entry| Track {
             url: entry.url.clone(),
-            title: entry.title.clone(),
+            title: resolved_title(resolutions, &entry.url).or_else(|| entry.title.clone()),
         })
         .collect()
+}
+
+fn resolved_title(resolutions: &Resolutions, link: &str) -> Option<String> {
+    let description = resolutions.get(link)?.outcome.as_ref().ok()?;
+    description.title.clone()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::mpv::snapshot::{PlaylistEntry, StatusError};
+    use crate::resolver::{Description, Resolution};
     use serde_json::json;
 
     fn entry(url: &str, title: Option<&str>) -> PlaylistEntry {
@@ -241,7 +250,7 @@ mod tests {
     #[test]
     fn queue_lists_playlist_entries_with_unresolved_titles() {
         assert_eq!(
-            queue(&loaded_snapshot()),
+            queue(&loaded_snapshot(), &Resolutions::new()),
             vec![
                 Track {
                     url: "https://example.com/a".to_string(),
@@ -253,6 +262,58 @@ mod tests {
                 },
             ]
         );
+    }
+
+    fn resolution(outcome: Result<Option<&str>, &str>) -> Resolution {
+        Resolution {
+            format: "best".to_string(),
+            outcome: outcome
+                .map(|title| Description {
+                    title: title.map(String::from),
+                })
+                .map_err(String::from),
+        }
+    }
+
+    #[test]
+    fn a_resolved_link_is_listed_with_yt_dlps_title() {
+        let resolutions = Resolutions::from([
+            (
+                "https://example.com/a".to_string(),
+                resolution(Ok(Some("From yt-dlp"))),
+            ),
+            (
+                "https://example.com/b".to_string(),
+                resolution(Ok(Some("Also yt-dlp"))),
+            ),
+        ]);
+        let titles: Vec<_> = queue(&loaded_snapshot(), &resolutions)
+            .into_iter()
+            .map(|track| track.title)
+            .collect();
+        assert_eq!(
+            titles,
+            [
+                Some("From yt-dlp".to_string()),
+                Some("Also yt-dlp".to_string())
+            ]
+        );
+    }
+
+    #[test]
+    fn a_link_without_a_resolved_title_keeps_mpvs() {
+        let resolutions = Resolutions::from([
+            (
+                "https://example.com/a".to_string(),
+                resolution(Err("Video unavailable")),
+            ),
+            ("https://example.com/b".to_string(), resolution(Ok(None))),
+        ]);
+        let titles: Vec<_> = queue(&loaded_snapshot(), &resolutions)
+            .into_iter()
+            .map(|track| track.title)
+            .collect();
+        assert_eq!(titles, [Some("A".to_string()), None]);
     }
 
     #[test]

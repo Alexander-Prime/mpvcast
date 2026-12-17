@@ -1,6 +1,6 @@
 use axum::{
     Json, Router,
-    extract::State,
+    extract::{FromRef, State},
     http::{StatusCode, header},
     response::{Html, IntoResponse, Response, Sse, sse},
     routing::{get, post, put},
@@ -9,19 +9,45 @@ use futures_util::{Stream, stream};
 use serde::{Deserialize, Serialize};
 use std::num::NonZeroU32;
 use std::sync::Arc;
+use tokio::sync::watch;
 use tracing_subscriber::EnvFilter;
 
 mod api;
 #[cfg(test)]
 mod browser_tests;
 mod mpv;
+mod resolver;
 
 use crate::mpv::client::{MpvClient, MpvError, Seek, SignedDuration};
 use crate::mpv::process::MpvProcess;
 use crate::mpv::snapshot::StatusSnapshot;
 use crate::mpv::ytdl;
+use crate::resolver::{Resolutions, Resolver};
 
-type AppState = Arc<MpvClient>;
+type Mpv = Arc<MpvClient>;
+
+#[derive(Clone)]
+struct AppState {
+    mpv: Mpv,
+    resolver: Arc<Resolver>,
+}
+
+impl FromRef<AppState> for Mpv {
+    fn from_ref(state: &AppState) -> Self {
+        Arc::clone(&state.mpv)
+    }
+}
+
+/// Serves `mpv` with a resolver that has resolved nothing.
+#[cfg(test)]
+impl From<Mpv> for AppState {
+    fn from(mpv: Mpv) -> Self {
+        Self {
+            mpv,
+            resolver: Arc::new(Resolver::new(["yt-dlp"])),
+        }
+    }
+}
 
 /// Unassigned by IANA and not in common use, so it's unlikely to collide
 /// with anything already running on the machine.
@@ -60,9 +86,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let port = parse_port(std::env::args().skip(1))?;
 
     let mut mpv = MpvProcess::spawn().await?;
-    let state = mpv.client();
+    let resolver = Arc::new(Resolver::new(["yt-dlp"]));
+    let queue = mpv.client().subscribe();
+    tokio::spawn({
+        let resolver = Arc::clone(&resolver);
+        async move { resolver.follow_queue(queue).await }
+    });
 
-    let app = router(state);
+    let app = router(AppState {
+        mpv: mpv.client(),
+        resolver,
+    });
     let listener = tokio::net::TcpListener::bind(("0.0.0.0", port)).await?;
     tracing::info!("Listening on http://0.0.0.0:{port}");
     tokio::select! {
@@ -114,12 +148,15 @@ async fn script() -> impl IntoResponse {
     )
 }
 
-async fn get_status(State(client): State<AppState>) -> Json<api::Status> {
+async fn get_status(State(client): State<Mpv>) -> Json<api::Status> {
     Json(api::Status::from(&client.status_snapshot()))
 }
 
-async fn get_queue(State(client): State<AppState>) -> Json<Vec<api::Track>> {
-    Json(api::queue(&client.status_snapshot()))
+async fn get_queue(State(state): State<AppState>) -> Json<Vec<api::Track>> {
+    Json(api::queue(
+        &state.mpv.status_snapshot(),
+        &state.resolver.subscribe().borrow(),
+    ))
 }
 
 /// While playing, the events stream pushes the position each time it crosses
@@ -137,18 +174,16 @@ struct ClientState {
     restarts: u64,
 }
 
-impl From<&StatusSnapshot> for ClientState {
-    fn from(snapshot: &StatusSnapshot) -> Self {
+impl ClientState {
+    fn new(snapshot: &StatusSnapshot, resolutions: &Resolutions) -> Self {
         Self {
             status: api::Status::from(snapshot),
-            queue: api::queue(snapshot),
+            queue: api::queue(snapshot, resolutions),
             seeking: snapshot.seeking,
             restarts: snapshot.restarts,
         }
     }
-}
 
-impl ClientState {
     /// What to push after `sent`, if anything. A seek or any change besides
     /// the position and duration pushes the state as it is. Otherwise a
     /// position crossing into another [`POSITION_STEP`] pushes the state with
@@ -183,37 +218,55 @@ impl ClientState {
     }
 }
 
-/// Waits for the next state worth pushing after `sent`. `None` once mpv's
-/// state is gone.
-async fn next_push(
-    receiver: &mut tokio::sync::watch::Receiver<StatusSnapshot>,
-    sent: &ClientState,
-) -> Option<ClientState> {
-    loop {
-        receiver.changed().await.ok()?;
-        let state = ClientState::from(&*receiver.borrow_and_update());
-        if let Some(push) = state.push_after(sent) {
-            return Some(push);
+/// What the page's state is built from: mpv's reports and yt-dlp's.
+struct Sources {
+    mpv: watch::Receiver<StatusSnapshot>,
+    resolutions: watch::Receiver<Resolutions>,
+    // Keeps the resolutions coming for as long as the stream reads them.
+    _resolver: Arc<Resolver>,
+}
+
+impl Sources {
+    fn latest(&mut self) -> ClientState {
+        ClientState::new(
+            &self.mpv.borrow_and_update(),
+            &self.resolutions.borrow_and_update(),
+        )
+    }
+
+    /// Waits for the next state worth pushing after `sent`. `None` once
+    /// either source is gone.
+    async fn next_push(&mut self, sent: &ClientState) -> Option<ClientState> {
+        loop {
+            tokio::select! {
+                changed = self.mpv.changed() => changed.ok()?,
+                changed = self.resolutions.changed() => changed.ok()?,
+            }
+            if let Some(push) = self.latest().push_after(sent) {
+                return Some(push);
+            }
         }
     }
 }
 
 async fn events(
-    State(client): State<AppState>,
+    State(state): State<AppState>,
 ) -> Sse<impl Stream<Item = Result<sse::Event, axum::Error>>> {
-    let stream = stream::unfold(
-        (client.subscribe(), None),
-        |(mut receiver, sent)| async move {
-            let state = match &sent {
-                // Emit what mpv last reported before waiting, so a client joining
-                // mid-playback is not left blank until the next change.
-                None => ClientState::from(&*receiver.borrow_and_update()),
-                Some(sent) => next_push(&mut receiver, sent).await?,
-            };
-            let event = sse::Event::default().json_data(&state);
-            Some((event, (receiver, Some(state))))
-        },
-    );
+    let sources = Sources {
+        mpv: state.mpv.subscribe(),
+        resolutions: state.resolver.subscribe(),
+        _resolver: state.resolver,
+    };
+    let stream = stream::unfold((sources, None), |(mut sources, sent)| async move {
+        let state = match &sent {
+            // Emit the latest state before waiting, so a client joining
+            // mid-playback is not left blank until the next change.
+            None => sources.latest(),
+            Some(sent) => sources.next_push(sent).await?,
+        };
+        let event = sse::Event::default().json_data(&state);
+        Some((event, (sources, Some(state))))
+    });
 
     Sse::new(stream).keep_alive(
         sse::KeepAlive::default().event(sse::Event::default().event("ping").data("ping")),
@@ -228,7 +281,7 @@ struct StatusPatch {
 }
 
 async fn patch_status(
-    State(client): State<AppState>,
+    State(client): State<Mpv>,
     Json(patch): Json<StatusPatch>,
 ) -> Result<StatusCode, ApiError> {
     if let Some(volume) = patch.volume {
@@ -261,7 +314,7 @@ struct QueueItem {
 /// With `play_now`, the URL goes in after the current item instead, or at the
 /// end of the queue when nothing is loaded, and plays straight away.
 async fn add_to_queue(
-    State(client): State<AppState>,
+    State(client): State<Mpv>,
     Json(item): Json<QueueItem>,
 ) -> Result<StatusCode, ApiError> {
     if !item.play_now {
@@ -280,12 +333,12 @@ async fn add_to_queue(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn clear_queue(State(client): State<AppState>) -> Result<StatusCode, ApiError> {
+async fn clear_queue(State(client): State<Mpv>) -> Result<StatusCode, ApiError> {
     client.stop().await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn play(State(client): State<AppState>) -> Result<StatusCode, ApiError> {
+async fn play(State(client): State<Mpv>) -> Result<StatusCode, ApiError> {
     let snapshot = client.status_snapshot();
     // Stopping leaves mpv idle with the playlist intact, and clearing the
     // pause flag alone won't restart it — something has to be selected first.
@@ -296,17 +349,17 @@ async fn play(State(client): State<AppState>) -> Result<StatusCode, ApiError> {
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn pause(State(client): State<AppState>) -> Result<StatusCode, ApiError> {
+async fn pause(State(client): State<Mpv>) -> Result<StatusCode, ApiError> {
     client.set_property("pause", true).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn next(State(client): State<AppState>) -> Result<StatusCode, ApiError> {
+async fn next(State(client): State<Mpv>) -> Result<StatusCode, ApiError> {
     client.playlist_next().await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn previous(State(client): State<AppState>) -> Result<StatusCode, ApiError> {
+async fn previous(State(client): State<Mpv>) -> Result<StatusCode, ApiError> {
     client.playlist_prev().await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -318,7 +371,7 @@ struct QueueIndex {
 
 /// Plays the queue item at `index`, leaving the rest of the queue in place.
 async fn set_current_index(
-    State(client): State<AppState>,
+    State(client): State<Mpv>,
     Json(body): Json<QueueIndex>,
 ) -> Result<StatusCode, ApiError> {
     if body.index >= client.status_snapshot().playlist.len() {
@@ -340,7 +393,7 @@ struct PositionDelta {
 }
 
 async fn set_position(
-    State(client): State<AppState>,
+    State(client): State<Mpv>,
     Json(body): Json<AbsolutePosition>,
 ) -> Result<StatusCode, ApiError> {
     apply_seek(
@@ -351,7 +404,7 @@ async fn set_position(
 }
 
 async fn adjust_position(
-    State(client): State<AppState>,
+    State(client): State<Mpv>,
     Json(body): Json<PositionDelta>,
 ) -> Result<StatusCode, ApiError> {
     apply_seek(
@@ -361,7 +414,7 @@ async fn adjust_position(
     .await
 }
 
-async fn apply_seek(client: &AppState, seek: Seek) -> Result<StatusCode, ApiError> {
+async fn apply_seek(client: &Mpv, seek: Seek) -> Result<StatusCode, ApiError> {
     if api::Status::from(&client.status_snapshot())
         .playback
         .is_none()
@@ -406,6 +459,7 @@ impl IntoResponse for ApiError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::resolver::{Description, Resolution};
     use axum::body::Body;
     use axum::http::Request;
     use axum::response::Response;
@@ -453,14 +507,14 @@ mod tests {
     }
 
     /// A client whose mpv never says anything, so its snapshot stays empty.
-    fn idle_client() -> AppState {
+    fn idle_client() -> Mpv {
         let (client_socket, _mpv_socket) = tokio::io::duplex(1024);
         Arc::new(MpvClient::new(client_socket))
     }
 
     /// A client that has been told about a two-item playlist with the second
     /// item playing, and has taken all of it in before returning.
-    async fn loaded_client() -> AppState {
+    async fn loaded_client() -> Mpv {
         let (client_socket, mut mpv_socket) = tokio::io::duplex(4096);
         let client = Arc::new(MpvClient::new(client_socket));
         let mut status = client.subscribe();
@@ -532,7 +586,7 @@ mod tests {
 
     /// A client mpv has told about one loaded item, paired with a fake mpv
     /// ready to answer `commands` commands.
-    async fn loaded_with_mpv(commands: usize) -> (AppState, tokio::task::JoinHandle<Vec<Value>>) {
+    async fn loaded_with_mpv(commands: usize) -> (Mpv, tokio::task::JoinHandle<Vec<Value>>) {
         let (client_socket, mpv_socket) = tokio::io::duplex(4096);
         let client = Arc::new(MpvClient::new(client_socket));
         let mut status = client.subscribe();
@@ -558,8 +612,13 @@ mod tests {
         (client, mpv)
     }
 
-    async fn send_json(state: AppState, method: &str, uri: &str, body: Value) -> Response {
-        router(state)
+    async fn send_json(
+        state: impl Into<AppState>,
+        method: &str,
+        uri: &str,
+        body: Value,
+    ) -> Response {
+        router(state.into())
             .oneshot(
                 Request::builder()
                     .method(method)
@@ -572,8 +631,8 @@ mod tests {
             .unwrap()
     }
 
-    async fn send_empty(state: AppState, method: &str, uri: &str) -> Response {
-        router(state)
+    async fn send_empty(state: impl Into<AppState>, method: &str, uri: &str) -> Response {
+        router(state.into())
             .oneshot(
                 Request::builder()
                     .method(method)
@@ -585,8 +644,8 @@ mod tests {
             .unwrap()
     }
 
-    async fn get(state: AppState, uri: &str) -> Response {
-        router(state)
+    async fn get(state: impl Into<AppState>, uri: &str) -> Response {
+        router(state.into())
             .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
             .await
             .unwrap()
@@ -1026,6 +1085,39 @@ mod tests {
             mpv,
             json!({"event": "property-change", "id": 0, "name": property, "data": data}),
         )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn the_events_stream_pushes_a_newly_resolved_title() {
+        let (client_socket, mut mpv) = tokio::io::duplex(64 * 1024);
+        let state = AppState::from(Arc::new(MpvClient::new(client_socket)));
+        let resolver = Arc::clone(&state.resolver);
+        let mut documents = get(state, "/events").await.into_body().into_data_stream();
+        report(
+            &mut mpv,
+            "playlist",
+            json!([{"filename": "https://example.com/a"}]),
+        )
+        .await;
+        document_where(&mut documents, |document| {
+            document["queue"][0]["url"] == "https://example.com/a"
+        })
+        .await;
+
+        resolver.record(
+            "https://example.com/a",
+            Resolution {
+                format: "best".to_string(),
+                outcome: Ok(Description {
+                    title: Some("Resolved".to_string()),
+                }),
+            },
+        );
+
+        document_where(&mut documents, |document| {
+            document["queue"][0]["title"] == "Resolved"
+        })
         .await;
     }
 

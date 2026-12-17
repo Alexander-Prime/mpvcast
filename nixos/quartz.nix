@@ -84,7 +84,7 @@ in
     conflicts = [ "getty@tty1.service" ];
     environment.MPV_HOME = "${mpvConfig}";
     serviceConfig = {
-      ExecStart = lib.getExe (mpvcastWith mpv);
+      ExecStart = lib.getExe (mpvcastWith mpv residentYtDlp.client);
       User = "mpvcast";
       PAMName = "mpvcast";
       TTYPath = "/dev/tty1";

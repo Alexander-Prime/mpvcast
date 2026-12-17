@@ -63,11 +63,11 @@
         );
       };
 
-      # mpvcast runs whichever mpv it finds first on its PATH. Wrapping is a
-      # separate step so that pairing it with a different mpv doesn't rebuild
-      # the binary.
+      # mpvcast runs whichever mpv and yt-dlp it finds first on its PATH.
+      # Wrapping is a separate step so that pairing it with a different mpv or
+      # yt-dlp doesn't rebuild the binary.
       mpvcastWith =
-        pkgs: binary: mpv:
+        pkgs: binary: mpv: yt-dlp:
         pkgs.runCommand "mpvcast-${binary.version}"
           {
             nativeBuildInputs = [ pkgs.makeWrapper ];
@@ -75,12 +75,12 @@
           }
           ''
             makeWrapper ${pkgs.lib.getExe binary} $out/bin/mpvcast \
-              --prefix PATH : ${pkgs.lib.makeBinPath [ mpv ]}
+              --prefix PATH : ${pkgs.lib.makeBinPath [ mpv yt-dlp ]}
           '';
     in
     {
       packages = forAllSystems (pkgs: {
-        default = mpvcastWith pkgs (crate pkgs).binary pkgs.mpv;
+        default = mpvcastWith pkgs (crate pkgs).binary pkgs.mpv pkgs.yt-dlp;
       });
 
       checks = forAllSystems (pkgs: {

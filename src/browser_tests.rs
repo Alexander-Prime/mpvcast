@@ -135,7 +135,7 @@ impl Page {
         let slot = BROWSER_SLOTS.acquire().await.unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        tokio::spawn(async move { axum::serve(listener, crate::router(client)).await });
+        tokio::spawn(async move { axum::serve(listener, crate::router(client.into())).await });
 
         let driver_port = std::net::TcpListener::bind("127.0.0.1:0")
             .unwrap()
