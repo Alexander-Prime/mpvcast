@@ -32,6 +32,10 @@ pkgs.yt-dlp.overridePythonAttrs (old: rec {
     ./patches/yt-dlp-unprinted-tables.patch
     # Saves choosing extractors again for each video the yt-dlp service runs.
     ./patches/yt-dlp-extractor-selection.patch
+    # Saves building a caption URL for every language YouTube can translate
+    # automatic captions into, unless the run writes or lists subtitles.
+    # About 20 seconds of CPU on the board for a video with captions.
+    ./patches/yt-dlp-untranslated-captions.patch
   ];
   # Upstream leaves the cache off because nothing removes old players; the
   # board's tmpfiles rule does.

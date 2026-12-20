@@ -1,0 +1,11 @@
+--- a/yt_dlp/extractor/youtube/_video.py
++++ b/yt_dlp/extractor/youtube/_video.py
+@@ -4467,6 +4467,8 @@
+                             continue
+                         trans_code += f'-{lang_code}'
+                         trans_name += format_field(lang_name, None, ' from %s')
++                    elif not is_manual_subs and not get_translated_subs and lang_code != f'a-{orig_trans_code}':
++                        continue
+                     if lang_code == f'a-{orig_trans_code}':
+                         # Set audio language based on original subtitles
+                         set_audio_lang_from_orig_subs_lang(orig_trans_code)
