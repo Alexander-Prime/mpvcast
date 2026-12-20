@@ -49,6 +49,9 @@ fn properties(description: &Description) -> Vec<(&'static str, Value)> {
     if let Some(stream) = open_filename(&description.streams) {
         properties.push(("stream-open-filename", json!(stream)));
     }
+    if let Some(size) = description.request_size {
+        properties.push(("file-local-options/curl-max-request-size", json!(size)));
+    }
     if let Some(title) = &description.title {
         properties.push(("file-local-options/force-media-title", json!(title)));
     }
@@ -210,6 +213,30 @@ mod tests {
             commands,
             [
                 json!(["set_property", "stream-open-filename", "https://media"]),
+                json!(["script-message", "mpvcast-continue-load"]),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn the_streams_are_fetched_in_the_request_size_asked_for() {
+        let description = Description {
+            streams: vec!["https://media".to_string()],
+            request_size: Some(10485760),
+            ..Description::default()
+        };
+
+        let commands = load("https://link", holding("https://link", description)).await;
+
+        assert_eq!(
+            commands,
+            [
+                json!(["set_property", "stream-open-filename", "https://media"]),
+                json!([
+                    "set_property",
+                    "file-local-options/curl-max-request-size",
+                    10485760
+                ]),
                 json!(["script-message", "mpvcast-continue-load"]),
             ]
         );

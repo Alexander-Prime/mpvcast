@@ -28,6 +28,9 @@ pub struct Description {
     pub http_headers: BTreeMap<String, String>,
     /// When the site starts serving the streams, for sites that say.
     pub available_at: Option<SystemTime>,
+    /// The most bytes to ask for in each HTTP request for a stream, for sites
+    /// that say.
+    pub request_size: Option<u64>,
 }
 
 impl Description {
@@ -80,6 +83,14 @@ struct Format {
     // Seconds since the Unix epoch. YouTube sets it after the ad a viewer
     // would sit through first.
     available_at: Option<u64>,
+    downloader_options: Option<DownloaderOptions>,
+}
+
+#[derive(Deserialize)]
+struct DownloaderOptions {
+    // YouTube slows a request that runs to the end of a stream to about the
+    // video's bitrate, and serves a request for a set size at full speed.
+    http_chunk_size: Option<u64>,
 }
 
 impl From<Report> for Description {
@@ -97,6 +108,11 @@ impl From<Report> for Description {
             .filter_map(|format| format.available_at)
             .max()
             .map(|seconds| UNIX_EPOCH + Duration::from_secs(seconds));
+        // mpv fetches every stream with the same request size.
+        let request_size = formats
+            .iter()
+            .filter_map(|format| format.downloader_options.as_ref()?.http_chunk_size)
+            .min();
         // mpv fetches every stream with the same headers.
         let http_headers = formats
             .into_iter()
@@ -108,6 +124,7 @@ impl From<Report> for Description {
             streams,
             http_headers,
             available_at,
+            request_size,
         }
     }
 }
@@ -457,7 +474,7 @@ mod tests {
                 title: Some("Video".to_string()),
                 streams: vec!["https://video".to_string(), "https://audio".to_string()],
                 http_headers: BTreeMap::from([("User-Agent".to_string(), "Agent".to_string())]),
-                available_at: None,
+                ..Description::default()
             }
         );
     }
@@ -500,6 +517,19 @@ mod tests {
         );
         let unannounced = report(serde_json::json!({"url": "https://media"}));
         assert_eq!(unannounced.available_at, None);
+    }
+
+    #[test]
+    fn the_streams_are_requested_in_the_smallest_chunk_size_asked_for() {
+        let separate = report(serde_json::json!({
+            "requested_formats": [
+                {"url": "https://video", "downloader_options": {"http_chunk_size": 2000}},
+                {"url": "https://audio", "downloader_options": {"http_chunk_size": 1000}},
+            ],
+        }));
+        assert_eq!(separate.request_size, Some(1000));
+        let unasked = report(serde_json::json!({"url": "https://media"}));
+        assert_eq!(unasked.request_size, None);
     }
 
     #[test]
